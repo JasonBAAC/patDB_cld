@@ -9,13 +9,15 @@ KIPI = BASE + "/kipo-api/kipi/patUtiModInfoSearchSevice/"
 BIBLIO = KIPI + "getBibliographyDetailInfoSearch"
 
 STATUS = {"공개": "PUBLISHED", "등록": "GRANTED", "소멸": "LAPSED",
-          "거절": "REJECTED", "취하": "WITHDRAWN", "포기": "ABANDONED"}
+          "거절": "REJECTED", "취하": "WITHDRAWN", "포기": "ABANDONED",
+          "무효": "INVALIDATED"}
 # 목록에 없는 국가는 원문 그대로 저장
 COUNTRY = {"대한민국": "KR", "미국": "US", "일본": "JP", "중국": "CN", "대만": "TW", "독일": "DE",
            "영국": "GB", "프랑스": "FR", "스위스": "CH", "네덜란드": "NL", "스웨덴": "SE",
            "이탈리아": "IT", "캐나다": "CA", "덴마크": "DK", "핀란드": "FI", "벨기에": "BE",
            "오스트리아": "AT", "이스라엘": "IL", "싱가포르": "SG", "오스트레일리아": "AU", "인도": "IN"}
 # 다른 청구항 인용. "제1 항체", "2 항목" 등은 제외
+OWN_NUMBER = re.compile(r"^청구항\s*\d+\s*[.:]?\s+(?!에|의|내지|또는)")   # 본문 앞에 붙은 자기 번호
 CLAIM_REF = re.compile(r"\d+\s*항(?![체원목균암산생염])|청구항\s*\d")
 DOC_TYPE = {"KR_OpenPatent": "publication.xml", "KR_RegisterPatent": "grant.xml"}
 
@@ -155,7 +157,7 @@ class Kipris:
         rec["numberOfClaims"] = len(active) or None            # 유효 청구항만
         # 다른 항을 인용하지 않는 첫 유효 청구항
         rec["rep_ind_Claim"] = numbered("rep_ind_Claim", [
-            c for c in active if not CLAIM_REF.search(c[1][:200])][:1])
+            c for c in active if not CLAIM_REF.search(OWN_NUMBER.sub("", c[1])[:200])][:1])
         if any("\ufffd" in str(v) for v in rec.values()):
             print(f"  경고: {rec['applicationNumber']} 원문에 해독 불가 문자가 있어 �로 대체됨")
         return rec

@@ -64,7 +64,9 @@ def args():
 
 def load(source, app_no, raw, refresh):
     """(원본 파일들, 표준 레코드). 보관된 원본이 있으면 그것을, 없으면 API에서 받아 저장."""
-    saved = next(raw.glob(f"*/{app_no}.zip"), None)
+    # glob은 파일이 많은 폴더에서 스레드로 쓰면 매우 느려 경로를 직접 확인한다
+    years = raw.iterdir() if raw.exists() else []
+    saved = next((p for y in years if (p := y / f"{app_no}.zip").exists()), None)
     if saved and not refresh:
         with zipfile.ZipFile(saved) as z:
             files = {n: z.read(n) for n in z.namelist()}
