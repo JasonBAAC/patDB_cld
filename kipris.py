@@ -20,6 +20,8 @@ DOC_TYPE = {"KR_OpenPatent": "publication.xml", "KR_RegisterPatent": "grant.xml"
 
 
 class Kipris:
+    workers = 8
+
     def __init__(self, key):
         self.key, self.http = key, Http(per_sec=40)   # 공식 제한: 초당 50건 미만
 
@@ -30,7 +32,7 @@ class Kipris:
             raise ApiError(f"KIPRIS {code}: {(root.findtext('.//resultMsg') or '').strip()}")
         return root
 
-    def search(self, day):
+    def search(self, day, limit=None):
         """해당 공개일의 특허 출원번호 목록(실용신안 제외)."""
         found, start = {}, 1
         while True:
@@ -40,11 +42,12 @@ class Kipris:
             page = [e.text.strip() for e in root.iter("ApplicationNumber") if e.text]
             found.update(dict.fromkeys(page))
             start += len(page)
-            if not page or start > total:
+            patents = ["KR" + n for n in found if n.startswith("10")]
+            if not page or start > total or (limit and len(patents) >= limit):
                 break
-        if len(found) != total:
+        if not limit and len(found) != total:
             print(f"  경고: {day} 검색 총 {total}건 중 {len(found)}건만 확인됨")
-        return ["KR" + n for n in found if n.startswith("10")]
+        return patents[:limit]
 
     def fetch(self, app_no):
         """원본 파일 {이름: bytes}. 공개/등록은 응답 순서가 아니라 XML 루트로 구분."""

@@ -10,13 +10,19 @@ from lxml import etree
 class ApiError(Exception):
     """메시지에 URL(=API 키)을 절대 넣지 않는다."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
 
 class Http:
     def __init__(self, per_sec):
         self.gap, self.next, self.lock = 1 / per_sec, 0.0, threading.Lock()
         self.session = requests.Session()        # 연결 재사용
 
-    def get(self, url, params=None, headers=None, tries=4):
+    def get(self, url, params=None, headers=None, json=None, tries=4):
+        """json을 주면 POST로 호출한다."""
+        status = None
         for i in range(tries):
             with self.lock:                      # 모든 스레드가 호출 간격을 공유
                 now = time.monotonic()
@@ -24,17 +30,19 @@ class Http:
                 self.next = at + self.gap
             time.sleep(at - now)
             try:
-                r = self.session.get(url, params=params, headers=headers, timeout=60)
+                r = self.session.request("POST" if json else "GET", url, params=params,
+                                         headers=headers, json=json, timeout=60)
+                status = r.status_code
                 if r.status_code == 200:
                     return r.content
                 error = f"HTTP {r.status_code}"
                 if r.status_code < 500 and r.status_code != 429:
                     break
             except requests.RequestException as e:
-                error = type(e).__name__
+                error, status = type(e).__name__, None
             if i < tries - 1:
                 time.sleep(2 ** i)
-        raise ApiError(error)
+        raise ApiError(error, status)
 
 
 def parse_xml(data):
@@ -46,33 +54,43 @@ def parse_xml(data):
         resolve_entities=False, no_network=True, load_dtd=False, huge_tree=True))
 
 
-def text(el):
-    """요소의 전체 텍스트. <br/>은 줄바꿈, 이미지는 [IMG:파일명]으로 남긴다."""
+def text(el, skip=lambda e: False):
+    """요소의 전체 텍스트. skip(하위 요소)가 참이면 그 요소의 내용은 제외한다.
+
+    <br/>·행·목록은 줄바꿈, 표의 셀은 " | ", 위첨자는 ^, 이미지는 [IMG:파일명]으로 남긴다.
+    """
     if el is None:
         return None
 
+    flat = lambda s: re.sub(r"\s+", " ", s or "")    # 원문 파일의 줄바꿈은 의미가 없음
+
     def walk(e):
         if isinstance(e.tag, str):
-            if e.tag == "br":
+            if e.tag in ("br", "row", "li", "claim-text", "p", "heading"):
                 yield "\n"
+            elif e.tag == "sup":
+                yield "^"
+            elif e.tag == "entry" and e.getprevious() is not None:
+                yield " | "
             elif e.tag == "img":
                 yield f"[IMG:{e.get('file')}]"
-            yield e.text or ""
+            yield flat(e.text)
             for child in e:
-                yield from walk(child)
-                yield child.tail or ""
+                if not skip(child):
+                    yield from walk(child)
+                yield flat(child.tail)
 
-    s = re.sub(r"[ \t\r\f\v]+", " ", "".join(walk(el)))
+    s = re.sub(r" +", " ", "".join(walk(el)))
     return re.sub(r" ?\n\s*", "\n", s).strip() or None
 
 
 def numbered(field, pairs):
-    """[(번호, 텍스트)] -> {"field-0001": 텍스트}. 번호가 없으면 G0001부터 생성."""
+    """[(번호, 텍스트)] -> {"field-0001": 텍스트}. 번호가 없거나 0000이면 G0001부터 생성."""
     out, generated = {}, 0
     for num, value in pairs:
         if not value:
             continue
-        if not num:
+        if not num or not num.strip("0"):
             generated += 1
             num = f"G{generated:04d}"
         key = base = f"{field}-{num.zfill(4)}"

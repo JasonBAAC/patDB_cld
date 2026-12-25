@@ -1,7 +1,7 @@
 """특허문헌 DB 구축.
 
-  python patdb.py --country KR --start 2024-01-04 --end 2024-01-05 --db sqlite,duckdb
-  python patdb.py --number KR1020140022331 --db sqlite
+  python patdb.py --country US,KR --start 2024-01-04 --end 2024-01-05 --db sqlite,duckdb
+  python patdb.py --number US18338878,KR1020140022331 --db sqlite
 """
 import argparse
 import os
@@ -17,17 +17,19 @@ from dotenv import load_dotenv
 from common import ApiError
 from kipris import Kipris
 from store import Duckdb, Mongo, Sqlite, year_of
+from uspto import Uspto
 
 HERE = Path(__file__).parent
 BATCH = 100
+SOURCES = {"US": (Uspto, "USPTO_API_KEY"), "KR": (Kipris, "KIPRIS_ACCESS_KEY")}
 
 
 def args():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("--country", default="KR", help="국가 코드, 쉼표 구분 (현재 KR만 지원)")
+    p.add_argument("--country", default="US,KR", help="국가 코드, 쉼표 구분 (US, KR)")
     p.add_argument("--start", type=date.fromisoformat, help="공개일 시작 YYYY-MM-DD")
     p.add_argument("--end", type=date.fromisoformat, help="공개일 끝 (생략 시 --start와 동일)")
-    p.add_argument("--number", help="출원번호 직접 지정, 쉼표 구분 (예: KR1020140022331)")
+    p.add_argument("--number", help="출원번호 직접 지정, 쉼표 구분 (예: US18338878,KR1020140022331)")
     p.add_argument("--db", default="sqlite,duckdb,mongo", help="적재 대상 (기본: 전체)")
     p.add_argument("--limit", type=int, help="국가별 최대 건수")
     p.add_argument("--refresh", action="store_true", help="보관된 원본이 있어도 다시 다운로드")
@@ -45,8 +47,10 @@ def args():
         p.error("--db는 sqlite, duckdb, mongo 중에서 지정하세요")
     if a.limit is not None and a.limit < 1:
         p.error("--limit은 1 이상이어야 합니다")
-    if {n[:2] for n in a.number} | set(a.country) != {"KR"}:
-        p.error("현재는 KR만 지원합니다")
+    if a.number:
+        a.country = sorted({n[:2] for n in a.number})
+    if set(a.country) - set(SOURCES):
+        p.error("현재는 US와 KR만 지원합니다")
     return a
 
 
@@ -77,7 +81,7 @@ def run(source, country, numbers, stores, a):
             print(f"  실패 {n}: {e if isinstance(e, ApiError) else type(e).__name__}")
 
     ok = 0
-    with ThreadPoolExecutor(8) as pool:
+    with ThreadPoolExecutor(source.workers) as pool:
         for i in range(0, len(numbers), BATCH):
             recs = [r for r in pool.map(job, numbers[i:i + BATCH]) if r]
             if not recs:
@@ -92,7 +96,7 @@ def run(source, country, numbers, stores, a):
 def main():
     a = args()
     load_dotenv(HERE / ".env")
-    key = os.getenv("KIPRIS_ACCESS_KEY") or sys.exit(".env에 KIPRIS_ACCESS_KEY가 없습니다")
+    keys = {c: os.getenv(SOURCES[c][1]) or sys.exit(f".env에 {SOURCES[c][1]}가 없습니다") for c in a.country}
     stores = []
     if "sqlite" in a.db:
         stores.append(Sqlite(a.data))
@@ -105,19 +109,21 @@ def main():
             sys.exit("MongoDB에 접속할 수 없습니다. 서버와 .env의 MONGODB_URI를 확인하거나 "
                      "--db sqlite,duckdb로 실행하세요")
 
-    source, country, ok, failed = Kipris(key), "KR", 0, 0
     days = [a.start + timedelta(d) for d in range((a.end - a.start).days + 1)] if a.start else [None]
-    for day in days:
-        numbers = source.search(day) if day else a.number
-        if a.limit:
-            numbers = numbers[:a.limit - ok - failed]
-        print(f"{country} {day or '번호 지정'}: {len(numbers)}건")
-        o, f = run(source, country, numbers, stores, a)
-        ok, failed = ok + o, failed + f
-        if a.limit and ok + failed >= a.limit:
-            break
-    print(f"완료: 성공 {ok}, 실패 {failed}")
-    sys.exit(1 if failed else 0)
+    total_failed = 0
+    for country in a.country:
+        source, ok, failed = SOURCES[country][0](keys[country]), 0, 0
+        for day in days:
+            left = a.limit - ok - failed if a.limit else None
+            numbers = source.search(day, left) if day else [n for n in a.number if n[:2] == country][:left]
+            print(f"{country} {day or '번호 지정'}: {len(numbers)}건")
+            o, f = run(source, country, numbers, stores, a)
+            ok, failed = ok + o, failed + f
+            if a.limit and ok + failed >= a.limit:
+                break
+        print(f"{country} 완료: 성공 {ok}, 실패 {failed}")
+        total_failed += failed
+    sys.exit(1 if total_failed else 0)
 
 
 if __name__ == "__main__":

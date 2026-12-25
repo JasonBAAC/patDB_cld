@@ -79,7 +79,7 @@ class Mongo:
     def __init__(self, uri):
         client = pymongo.MongoClient(uri, serverSelectionTimeoutMS=3000)
         client.admin.command("ping")
-        self.db = client["patentdb"]
+        self.db = client.get_default_database("patDB")   # URI에 DB 이름이 있으면 그것을 사용
 
     def save(self, country, recs):
         self.db[country].bulk_write([
