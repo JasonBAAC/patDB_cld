@@ -5,7 +5,8 @@ from common import ApiError, Http, iso_date, numbered, parse_xml, text
 
 BASE = "https://plus.kipris.or.kr"
 REST = BASE + "/openapi/rest/patUtiModInfoSearchSevice/"
-BIBLIO = BASE + "/kipo-api/kipi/patUtiModInfoSearchSevice/getBibliographyDetailInfoSearch"
+KIPI = BASE + "/kipo-api/kipi/patUtiModInfoSearchSevice/"
+BIBLIO = KIPI + "getBibliographyDetailInfoSearch"
 
 STATUS = {"공개": "PUBLISHED", "등록": "GRANTED", "소멸": "LAPSED",
           "거절": "REJECTED", "취하": "WITHDRAWN", "포기": "ABANDONED"}
@@ -31,6 +32,9 @@ class Kipris:
         if code != "00":
             raise ApiError(f"KIPRIS {code}: {(root.findtext('.//resultMsg') or '').strip()}")
         return root
+
+    def _file(self, url):
+        return self.http.get(url.strip().replace("http://", "https://", 1))
 
     def search(self, day, limit=None):
         """해당 공개일의 특허 출원번호 목록(실용신안 제외)."""
@@ -59,7 +63,7 @@ class Kipris:
         files = {"biblio.xml": biblio}
         listing = self._call(REST + "patentFullTextFileInfo", "accessKey", applicationNumber=no)
         for path in listing.iterfind(".//fullTextFileInfo/path"):
-            data = self.http.get(path.text.strip().replace("http://", "https://", 1))
+            data = self._file(path.text)
             name = DOC_TYPE.get(parse_xml(data).tag)
             if name:
                 files[name] = data
@@ -67,6 +71,26 @@ class Kipris:
                 print(f"  경고: {app_no} 알 수 없는 문헌 유형, 원본만 보관")
                 files[f"unknown_{len(files)}.xml"] = data
         return files
+
+    def drawings(self, app_no, files):
+        """도면이 포함된 공보 PDF(본문과 같은 문헌)와 대표도면."""
+        full = files.get("grant.xml") or files.get("publication.xml")
+        if full and parse_xml(full).find(".//drawings/figure") is None:
+            return {"pdf": None}
+        ops = ["getAnnFullTextInfoSearch", "getPubFullTextInfoSearch"]
+        for op in ops if "grant.xml" in files else ops[::-1]:
+            path = self._call(KIPI + op, "ServiceKey",
+                              applicationNumber=app_no.removeprefix("KR")).findtext(".//item/path")
+            if path:
+                break
+        else:
+            raise ApiError("전문 PDF 없음")
+        thumb = parse_xml(files["biblio.xml"]).findtext(".//imagePathInfo/largePath")
+        try:
+            thumb = self._file(thumb) if thumb else None
+        except ApiError:                         # 보관된 주소가 만료된 경우 첫 도면을 사용
+            thumb = None
+        return {"pdf": self._file(path), "gazette": True, "thumb": thumb}
 
     @staticmethod
     def parse(files):

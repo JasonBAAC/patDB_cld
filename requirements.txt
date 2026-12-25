@@ -3,3 +3,5 @@ python-dotenv
 lxml
 duckdb>=1.0
 pymongo
+pypdfium2
+pillow

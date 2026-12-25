@@ -14,6 +14,7 @@ from pathlib import Path
 import pymongo.errors
 from dotenv import load_dotenv
 
+import images
 from common import ApiError
 from kipris import Kipris
 from store import Duckdb, Mongo, Sqlite, year_of
@@ -32,6 +33,8 @@ def args():
     p.add_argument("--number", help="출원번호 직접 지정, 쉼표 구분 (예: US18338878,KR1020140022331)")
     p.add_argument("--db", default="sqlite,duckdb,mongo", help="적재 대상 (기본: 전체)")
     p.add_argument("--limit", type=int, help="국가별 최대 건수")
+    p.add_argument("--image", default="NO", type=str.upper, choices=["YES", "NO", "ASK"],
+                   help="도면 수집 여부 (기본: NO). 이미 적재한 범위에 나중에 YES로 실행해도 됨")
     p.add_argument("--refresh", action="store_true", help="보관된 원본이 있어도 다시 다운로드")
     p.add_argument("--data", type=Path, default=HERE / "data", help="저장 폴더")
     a = p.parse_args()
@@ -51,15 +54,21 @@ def args():
         a.country = sorted({n[:2] for n in a.number})
     if set(a.country) - set(SOURCES):
         p.error("현재는 US와 KR만 지원합니다")
+    if a.image == "ASK":
+        try:
+            a.image = "YES" if input("도면도 수집할까요? [y/N] ").strip().lower() in ("y", "yes") else "NO"
+        except EOFError:
+            p.error("입력을 받을 수 없는 환경에서는 --image YES 또는 NO를 지정하세요")
     return a
 
 
 def load(source, app_no, raw, refresh):
-    """보관된 원본이 있으면 그것을, 없으면 API에서 받아 저장한 뒤 변환."""
+    """(원본 파일들, 표준 레코드). 보관된 원본이 있으면 그것을, 없으면 API에서 받아 저장."""
     saved = next(raw.glob(f"*/{app_no}.zip"), None)
     if saved and not refresh:
         with zipfile.ZipFile(saved) as z:
-            return source.parse({n: z.read(n) for n in z.namelist()})
+            files = {n: z.read(n) for n in z.namelist()}
+        return files, source.parse(files)
     files = source.fetch(app_no)
     rec = source.parse(files)
     path = saved or raw / year_of(rec) / f"{app_no}.zip"
@@ -69,14 +78,28 @@ def load(source, app_no, raw, refresh):
         for name, data in files.items():
             z.writestr(name, data)
     tmp.replace(path)                            # 중단돼도 불완전한 원본이 남지 않음
-    return rec
+    return files, rec
+
+
+def add_images(source, app_no, files, rec, country, a):
+    """도면을 받아 저장하고 경로를 기록. 도면이 실패해도 본문은 적재한다."""
+    folder = a.data / "images" / country / year_of(rec) / app_no
+    if a.image == "YES" and (a.refresh or not folder.exists()):
+        try:
+            images.save(folder, **source.drawings(app_no, files))
+        except Exception as e:
+            a.image_failed.append(app_no)
+            print(f"  도면 실패 {app_no}: {e if isinstance(e, (ApiError, ValueError)) else type(e).__name__}")
+    images.attach(rec, folder, a.data)
 
 
 def run(source, country, numbers, stores, a):
     """배치 단위로 수집·적재하고 (성공, 실패) 건수를 반환."""
     def job(n):
         try:
-            return load(source, n, a.data / "raw" / country, a.refresh)
+            files, rec = load(source, n, a.data / "raw" / country, a.refresh)
+            add_images(source, n, files, rec, country, a)
+            return rec
         except Exception as e:                   # 한 건의 실패가 전체를 멈추지 않게 함
             print(f"  실패 {n}: {e if isinstance(e, ApiError) else type(e).__name__}")
 
@@ -110,7 +133,7 @@ def main():
                      "--db sqlite,duckdb로 실행하세요")
 
     days = [a.start + timedelta(d) for d in range((a.end - a.start).days + 1)] if a.start else [None]
-    total_failed = 0
+    total_failed, a.image_failed = 0, []
     for country in a.country:
         source, ok, failed = SOURCES[country][0](keys[country]), 0, 0
         for day in days:
@@ -123,7 +146,9 @@ def main():
                 break
         print(f"{country} 완료: 성공 {ok}, 실패 {failed}")
         total_failed += failed
-    sys.exit(1 if total_failed else 0)
+    if a.image == "YES":
+        print(f"도면 실패 {len(a.image_failed)}건 (같은 명령을 다시 실행하면 재시도)")
+    sys.exit(1 if total_failed or a.image_failed else 0)
 
 
 if __name__ == "__main__":

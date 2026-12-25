@@ -6,7 +6,8 @@ from lxml import etree
 
 from common import ApiError, Http, iso_date, numbered, parse_xml, text
 
-SEARCH = "https://api.uspto.gov/api/v1/patent/applications/search"
+API = "https://api.uspto.gov/api/v1/patent/applications/"
+SEARCH = API + "search"
 WANTED = ["applicationNumberText", "applicationMetaData", "grantDocumentMetaData",
           "pgpubDocumentMetaData", "patentTermAdjustmentData", "assignmentBag",
           "parentContinuityBag", "childContinuityBag"]
@@ -18,7 +19,7 @@ DETAIL_PI = {"DETDESC", "detailed-description"}
 
 
 class Uspto:
-    workers = 6
+    workers = 10
 
     def __init__(self, key):
         self.headers, self.http, self.found = {"x-api-key": key}, Http(per_sec=5), {}
@@ -71,6 +72,27 @@ class Uspto:
                     raise
                 print(f"  경고: {app_no} {name} 파일이 USPTO에 없음")
         return files
+
+    def drawings(self, app_no, files):
+        """제출된 도면 PDF 중 공보와 장수가 같은 것(여러 벌이면 발행 전 가장 최근)."""
+        full = files.get("grant.xml") or files.get("publication.xml") or b""
+        sheets = len(set(re.findall(rb'<figure id="Fig-EMI-(D\d+)"', full)) - {b"D00000"})
+        if full and not sheets:
+            return {"pdf": None}
+        meta = json.loads(files["record.json"])["applicationMetaData"]
+        issued = meta.get("grantDate" if "grant.xml" in files else "earliestPublicationDate") or "9999"
+        listing = json.loads(self.http.get(f"{API}{app_no.removeprefix('US')}/documents",
+                                           headers=self.headers))
+        found = [(o.get("pageTotalQuantity") or 0, d["officialDate"][:10], o["downloadUrl"])
+                 for d in listing["documentBag"] if d["documentCode"] in ("DRW", "DRW.NONBW")
+                 for o in d["downloadOptionBag"] if o["mimeTypeIdentifier"] == "PDF"]
+        if not found:
+            raise ApiError("도면 PDF 없음")
+        found = [f for f in found if f[1] <= issued] or found
+        pages, _, url = max(found, key=lambda f: (-abs(f[0] - sheets), f[1]))
+        if pages != sheets:
+            print(f"  경고: {app_no} 도면 장수가 공보({sheets})와 다름({pages})")
+        return {"pdf": self.http.get(url, headers=self.headers)}
 
     @staticmethod
     def parse(files):
