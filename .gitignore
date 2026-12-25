@@ -1,0 +1,18 @@
+# secrets / data
+.env
+data/
+
+# PRD: public repo, so not published
+2026_patentDB_PRD.md
+
+# virtualenv (created in the project root)
+/bin/
+/lib/
+/lib64
+/include/
+/share/
+pyvenv.cfg
+
+__pycache__/
+*:Zone.Identifier
+.claude/
